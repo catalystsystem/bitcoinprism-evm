@@ -29,7 +29,7 @@ contract BtcTxVerifierTest is DSTest {
             0x00000000000000000002d52d9816a419b45f1f0efe9a9df4f7b64161e508323d,
             0,
             bytes4(0),
-            0,
+            1, // placeholder period start time: no headers are submitted
             false
         );
         assertEq(prism.getLatestBlockHeight(), 736000);
@@ -105,7 +105,7 @@ contract BtcTxVerifierTest is DSTest {
             0x00000000000000000002f2b8b266d44886b53142a93464b7042ca8b014d1fcfc,
             0,
             bytes4(0),
-            0,
+            1, // placeholder period start time: no headers are submitted
             false
         );
         assertEq(prism.getLatestBlockHeight(), 831400);

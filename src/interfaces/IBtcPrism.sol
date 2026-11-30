@@ -7,6 +7,7 @@ error BadParent();
 error NoParent();
 error HashAboveTarget();
 error WrongDifficultyBits();
+error ZeroPeriodTime(); // retarget from a period whose start or end time is zero
 error OldDifficultyPeriod();
 error InsufficientTotalDifficulty();
 error InsufficientChainLength();

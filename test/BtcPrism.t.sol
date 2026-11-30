@@ -6,6 +6,24 @@ import "forge-std/Test.sol";
 import "../src/interfaces/IBtcPrism.sol";
 import "../src/BtcPrism.sol";
 
+// Lets a test overwrite stored period timestamps, standing in for boundary
+// headers that cannot be built from real mainnet data (a zero nTime, a competing fork).
+contract BtcPrismHarness is BtcPrism {
+    constructor(
+        uint120 _blockHeight,
+        bytes32 _blockHash,
+        uint120 _blockTime,
+        bytes4 _bits,
+        uint32 _periodStartTime,
+        bool _isTestnet
+    ) BtcPrism(_blockHeight, _blockHash, _blockTime, _bits, _periodStartTime, _isTestnet) {}
+
+    function setPeriodTimes(uint256 period, uint32 startTime, uint32 endTime) external {
+        periods[period].startTime = startTime;
+        periods[period].endTime = endTime;
+    }
+}
+
 contract BtcPrismTest is DSTest {
     Vm vm = Vm(0x7109709ECfa91a80626fF3989D68f67F5b1DD12D);
 
@@ -211,5 +229,191 @@ contract BtcPrismTest is DSTest {
         prism.submit(717695, headerGood);
         vm.expectRevert(abi.encodeWithSelector(WrongDifficultyBits.selector));
         prism.submit(717696, b717696);
+    }
+
+    // ---- zero period time guard ----
+
+    bytes32 constant hash717694 = 0x0000000000000000000b3dd6d6062aa8b7eb99d033fe29e507e0a0d81b5eaeed;
+    bytes32 constant hash717695 = 0x00000000000000000000135a8473d7d3a3b091c928246c65ce2a396dd2a5ca9a;
+    bytes32 constant hash717696 = 0x0000000000000000000335dd327bde445d83f1ce40af2736a7c279045b9a55bf;
+    bytes32 constant hash717697 = 0x00000000000000000000794d6f4f6ee1c09e69a81469d7456e67be3d724223fb;
+    uint32 constant time715680 = 1640422999; // first block of period 355
+    uint32 constant time717694 = 1641627092;
+    uint32 constant time717695 = 1641627659; // last block of period 355
+    uint32 constant time717696 = 1641627937; // first block of period 356
+    bytes4 constant bits355 = hex"ab980b17";
+    bytes4 constant bits356 = hex"8b8c0b17";
+
+    function createHarness() internal returns (BtcPrismHarness) {
+        return new BtcPrismHarness(717694, hash717694, time717694, bits355, time715680, false);
+    }
+
+    function assertPeriod(BtcPrism prism, uint256 period, bytes4 bits, uint256 startTime, uint256 endTime) internal {
+        (bytes4 b, uint32 s, uint32 e) = prism.periods(period);
+        assertEq(bytes32(b), bytes32(bits));
+        assertEq(uint256(s), startTime);
+        assertEq(uint256(e), endTime);
+    }
+
+    function testConstructorZeroPeriodStartTime() public {
+        vm.expectRevert(abi.encodeWithSelector(ZeroPeriodTime.selector));
+        new BtcPrism(717694, hash717694, time717694, bits355, 0, false);
+        // also when the anchor is the first or the last block of its period
+        vm.expectRevert(abi.encodeWithSelector(ZeroPeriodTime.selector));
+        new BtcPrism(717696, hash717696, time717696, bits356, 0, false);
+        vm.expectRevert(abi.encodeWithSelector(ZeroPeriodTime.selector));
+        new BtcPrism(717695, hash717695, time717695, bits355, 0, false);
+    }
+
+    function testConstructorZeroPeriodEndTime() public {
+        // 717695 is the last block of period 355: its time is the period's end time.
+        vm.expectRevert(abi.encodeWithSelector(ZeroPeriodTime.selector));
+        new BtcPrism(717695, hash717695, 0, bits355, time715680, false);
+        // the end time is stored as uint32
+        vm.expectRevert(abi.encodeWithSelector(ZeroPeriodTime.selector));
+        new BtcPrism(717695, hash717695, 1 << 32, bits355, time715680, false);
+
+        // anywhere else the anchor's own time is not a retarget input.
+        BtcPrism prism = new BtcPrism(717694, hash717694, 0, bits355, time715680, false);
+        prism.submit(717695, bytes.concat(headerGood, b717696));
+        assertEq(prism.getLatestBlockHeight(), 717696);
+    }
+
+    function testTestnetAcceptsZeroPeriodTimes() public {
+        // testnet difficulty is unchecked, so the period times are never used.
+        BtcPrism prism = new BtcPrism(717694, hash717694, 0, bits355, 0, true);
+        assertPeriod(prism, 355, bits355, 0, 0);
+        prism.submit(717695, bytes.concat(headerGood, b717696, b717697));
+        assertEq(prism.getLatestBlockHeight(), 717697);
+        assertPeriod(prism, 355, bits355, 0, time717695);
+        assertPeriod(prism, 356, bits356, time717696, 0);
+
+        prism = new BtcPrism(717695, hash717695, 0, bits355, 0, true);
+        assertPeriod(prism, 355, bits355, 0, 0);
+        prism.submit(717696, b717696);
+        assertEq(prism.getLatestBlockHeight(), 717696);
+    }
+
+    function testRetargetZeroStartTime() public {
+        BtcPrismHarness prism = createHarness();
+        prism.submit(717695, headerGood);
+        prism.setPeriodTimes(355, 0, time717695);
+        vm.expectRevert(abi.encodeWithSelector(ZeroPeriodTime.selector));
+        prism.submit(717696, b717696);
+
+        prism.setPeriodTimes(355, time715680, time717695);
+        prism.submit(717696, b717696);
+        assertEq(prism.getLatestBlockHeight(), 717696);
+    }
+
+    function testRetargetZeroEndTime() public {
+        BtcPrismHarness prism = createHarness();
+        prism.submit(717695, headerGood);
+        prism.setPeriodTimes(355, time715680, 0);
+        vm.expectRevert(abi.encodeWithSelector(ZeroPeriodTime.selector));
+        prism.submit(717696, b717696);
+        // in one segment the end time comes from the segment's own header 717695.
+        prism.submit(717695, bytes.concat(headerGood, b717696));
+        assertEq(prism.getLatestBlockHeight(), 717696);
+        assertPeriod(prism, 355, bits355, time715680, time717695);
+    }
+
+    // ---- period bookkeeping ----
+
+    function testAnchorMidPeriod() public {
+        // 717694 is offset 2014 of period 355: the end time is not known yet.
+        BtcPrism prism = createBtcPrism();
+        assertPeriod(prism, 355, bits355, time715680, 0);
+        assertPeriod(prism, 356, 0, 0, 0);
+
+        prism.submit(717695, headerGood);
+        assertPeriod(prism, 355, bits355, time715680, time717695);
+        assertPeriod(prism, 356, 0, 0, 0);
+
+        prism.submit(717696, b717696);
+        assertPeriod(prism, 355, bits355, time715680, time717695);
+        assertPeriod(prism, 356, bits356, time717696, 0);
+
+        prism.submit(717697, b717697);
+        assertPeriod(prism, 355, bits355, time715680, time717695);
+        assertPeriod(prism, 356, bits356, time717696, 0);
+
+        // 718115 (test/testblock.json) is offset 419 of period 356.
+        prism = new BtcPrism(
+            718115,
+            0x000000000000000000061223fa4eabfa8dd8898fbd985873238ca3c31193ff25,
+            1641877662,
+            bits356,
+            time717696,
+            false
+        );
+        assertPeriod(prism, 356, bits356, time717696, 0);
+    }
+
+    function testAnchorAtPeriodStart() public {
+        // offset 0: the anchor's own time is the period start time.
+        BtcPrism prism = new BtcPrism(717696, hash717696, time717696, bits356, time717696, false);
+        assertPeriod(prism, 356, bits356, time717696, 0);
+        assertPeriod(prism, 355, 0, 0, 0);
+
+        prism.submit(717697, b717697);
+        assertEq(prism.getLatestBlockHeight(), 717697);
+        assertEq(prism.getBlockHash(717697), hash717697);
+        assertPeriod(prism, 356, bits356, time717696, 0);
+    }
+
+    function testAnchorAtPeriodEnd() public {
+        // offset 2015: the anchor's own time is the period end time, and the
+        // very next header is a retarget computed from the constructor's values.
+        BtcPrism prism = new BtcPrism(717695, hash717695, time717695, bits355, time715680, false);
+        assertPeriod(prism, 355, bits355, time715680, time717695);
+
+        prism.submit(717696, bytes.concat(b717696, b717697));
+        assertEq(prism.getLatestBlockHeight(), 717697);
+        assertPeriod(prism, 355, bits355, time715680, time717695);
+        assertPeriod(prism, 356, bits356, time717696, 0);
+    }
+
+    function testAnchorAtPeriodEndWrongTime() public {
+        BtcPrism prism = new BtcPrism(717695, hash717695, time717695 + 86400, bits355, time715680, false);
+        vm.expectRevert(abi.encodeWithSelector(WrongDifficultyBits.selector));
+        prism.submit(717696, b717696);
+    }
+
+    function testSegmentCrossingRetarget() public {
+        BtcPrism prism = createBtcPrism();
+        prism.submit(717695, bytes.concat(headerGood, b717696, b717697));
+        assertEq(prism.getLatestBlockHeight(), 717697);
+        assertEq(prism.getLatestBlockTime(), 1641628146);
+        assertEq(prism.getBlockHash(717695), hash717695);
+        assertEq(prism.getBlockHash(717696), hash717696);
+        assertEq(prism.getBlockHash(717697), hash717697);
+        assertPeriod(prism, 355, bits355, time715680, time717695);
+        assertPeriod(prism, 356, bits356, time717696, 0);
+    }
+
+    function testReorgAcrossPeriodBoundary() public {
+        BtcPrismHarness prism = createHarness();
+        prism.submit(717695, headerGood);
+        prism.submit(717696, b717696);
+        assertEq(prism.getLatestBlockHeight(), 717696);
+
+        // No competing mainnet fork exists in the test data, so the replaced
+        // branch is the same two blocks with different boundary times on record.
+        prism.setPeriodTimes(355, time715680, time717695 + 86400);
+        prism.setPeriodTimes(356, time717696 + 600, 0);
+
+        // equal work in the new period does not replace the tip
+        vm.expectRevert(abi.encodeWithSelector(InsufficientTotalDifficulty.selector));
+        prism.submit(717695, bytes.concat(headerGood, b717696));
+
+        // replace 717695 and 717696, one block before and one after the retarget
+        prism.submit(717695, bytes.concat(headerGood, b717696, b717697));
+        assertEq(prism.getLatestBlockHeight(), 717697);
+        assertEq(prism.getBlockHash(717695), hash717695);
+        assertEq(prism.getBlockHash(717696), hash717696);
+        assertEq(prism.getBlockHash(717697), hash717697);
+        assertPeriod(prism, 355, bits355, time715680, time717695);
+        assertPeriod(prism, 356, bits356, time717696, 0);
     }
 }

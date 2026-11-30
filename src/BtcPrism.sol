@@ -68,6 +68,8 @@ contract BtcPrism is IBtcPrism {
      *          checks in order to track it.
      *  @param _bits nBits of the anchor block's period, header byte order.
      *  @param _periodStartTime timestamp of the first block of the anchor block's period.
+     *         Must be nonzero on mainnet, as must _blockTime when the anchor is the last
+     *         block of its period (height % 2016 == 2015).
      */
     constructor(
         uint120 _blockHeight,
@@ -79,13 +81,19 @@ contract BtcPrism is IBtcPrism {
     ) {
         require(_blockHeight > 2016); // Is needed for unchecked math.
 
+        bool isPeriodEnd = _blockHeight % 2016 == 2015;
+        uint32 periodEndTime = isPeriodEnd ? uint32(_blockTime) : 0;
+        // Mainnet computes the next retarget from these timestamps. A zero one would
+        // make every honest retarget header fail, with no way to repair the anchor.
+        if (!_isTestnet && (_periodStartTime == 0 || (isPeriodEnd && periodEndTime == 0))) revert ZeroPeriodTime();
+
         blockHashes[_blockHeight % NUM_BLOCKS] = _blockHash;
         latestBlockHeight = _blockHeight;
         latestBlockTime = _blockTime;
         periods[_blockHeight / 2016] = Period({
             bits: _bits,
             startTime: _periodStartTime,
-            endTime: _blockHeight % 2016 == 2015 ? uint32(_blockTime) : 0
+            endTime: periodEndTime
         });
         isTestnet = _isTestnet;
     }
@@ -271,6 +279,8 @@ contract BtcPrism is IBtcPrism {
             // https://blog.lopp.net/the-block-storms-of-bitcoins-testnet/
             if (!isTestnet) {
                 Period memory last = periods[period - 1]; // blockHeight > 2016 => period >= 1
+                // getNextBits clamps, so it would turn a missing (zero) timestamp into plausible bits.
+                if (last.startTime == 0 || last.endTime == 0) revert ZeroPeriodTime();
                 if (bits != getNextBits(last.bits, last.startTime, last.endTime)) revert WrongDifficultyBits();
             }
             periods[period] = Period({bits: bits, startTime: _headerTime(blockHeader), endTime: 0});
