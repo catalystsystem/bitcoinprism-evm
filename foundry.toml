@@ -8,6 +8,7 @@ optimizer_runs = 100000
 fs_permissions = [
     { access = "read-write", path = "./script/config" },
     { access = "read", path = "./test/headers" },
+    { access = "read", path = "./test/vectors" },
 ]
 evm_version = "paris"
 
