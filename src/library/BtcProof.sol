@@ -152,31 +152,32 @@ library BtcProof {
         return true;
     }
 
-    /** @dev Compare 2 scripts, if they are less than 32 bytes directly compare otherwise by hash. */
+    /**
+     * @dev Compare 2 scripts. Lengths must match: bytes32 casts zero-pad, so a script with trailing zero bytes would
+     * otherwise equal its prefix. Scripts of at most 32 bytes are compared directly, longer ones by hash.
+     */
     function compareScriptsCC(bytes calldata a, bytes calldata b) internal pure returns(bool) {
-        if  (a.length <= 32 && b.length <= 32) {
-            return bytes32(a) == bytes32(b);
-        } else {
-            return keccak256(a) == keccak256(b);
-        }
+        if (a.length != b.length) return false;
+        if (a.length <= 32) return bytes32(a) == bytes32(b);
+        return keccak256(a) == keccak256(b);
     }
 
-    /** @dev Compare 2 scripts, if they are less than 32 bytes directly compare otherwise by hash. */
+    /**
+     * @dev Memory variant of {compareScriptsCC}.
+     */
     function compareScripts(bytes memory a, bytes memory b) internal pure returns(bool) {
-        if  (a.length <= 32 && b.length <= 32) {
-            return bytes32(a) == bytes32(b);
-        } else {
-            return keccak256(a) == keccak256(b);
-        }
+        if (a.length != b.length) return false;
+        if (a.length <= 32) return bytes32(a) == bytes32(b);
+        return keccak256(a) == keccak256(b);
     }
 
-    /** @dev Compare 2 scripts, if they are less than 32 bytes directly compare otherwise by hash. */
+    /**
+     * @dev Calldata/memory variant of {compareScriptsCC}.
+     */
     function compareScriptsCM(bytes calldata a, bytes memory b) internal pure returns(bool) {
-        if  (a.length <= 32 && b.length <= 32) {
-            return bytes32(a) == bytes32(b);
-        } else {
-            return keccak256(a) == keccak256(b);
-        }
+        if (a.length != b.length) return false;
+        if (a.length <= 32) return bytes32(a) == bytes32(b);
+        return keccak256(a) == keccak256(b);
     }
 
     /**
@@ -255,7 +256,7 @@ library BtcProof {
     }
 
     /**
-     * @dev Computes the ubiquitious Bitcoin SHA256(SHA256(x))
+     * @dev Computes the ubiquitous Bitcoin SHA256(SHA256(x))
      */
     function doubleSha(bytes memory buf) internal pure returns (bytes32) {
         return sha256(bytes.concat(sha256(buf)));

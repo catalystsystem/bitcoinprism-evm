@@ -61,6 +61,10 @@ contract MockBtcProof {
     {
         return BtcProof.readVarInt(buf, offset);
     }
+
+    function compareScripts(bytes calldata a, bytes calldata b) external pure returns (bool cc, bool mm, bool cm) {
+        return (BtcProof.compareScriptsCC(a, b), BtcProof.compareScripts(a, b), BtcProof.compareScriptsCM(a, b));
+    }
 }
 
 
@@ -311,6 +315,31 @@ contract BtcProofTest is DSTest {
 
     function sliceFrom(bytes calldata data, uint256 start) external pure returns (bytes memory) {
         return data[start:];
+    }
+
+    function assertScriptsEqual(bytes memory a, bytes memory b, bool expected) internal {
+        (bool cc, bool mm, bool cm) = BtcProofUtils.compareScripts(a, b);
+        assertTrue(cc == expected);
+        assertTrue(mm == expected);
+        assertTrue(cm == expected);
+    }
+
+    // A script is not equal to itself with zero bytes appended, in either order and at either side of 32 bytes.
+    function testCompareScripts() public {
+        bytes memory p2wpkh = hex"00141111111111111111111111111111111111111111";
+        bytes memory p2tr = hex"51202222222222222222222222222222222222222222222222222222222222222222";
+        assertScriptsEqual(p2wpkh, p2wpkh, true);
+        assertScriptsEqual(p2tr, p2tr, true);
+        assertScriptsEqual(p2wpkh, p2tr, false);
+        // Equal lengths, 1 byte apart: at the end, where the bytes32 comparison of a short script could cut it off.
+        assertScriptsEqual(p2wpkh, hex"00141111111111111111111111111111111111111112", false);
+        assertScriptsEqual(p2tr, hex"51202222222222222222222222222222222222222222222222222222222222222223", false);
+        assertScriptsEqual(p2wpkh, bytes.concat(p2wpkh, hex"00"), false);
+        assertScriptsEqual(bytes.concat(p2wpkh, hex"00"), p2wpkh, false);
+        assertScriptsEqual(p2tr, bytes.concat(p2tr, hex"00"), false);
+        assertScriptsEqual(bytes.concat(p2tr, hex"00"), p2tr, false);
+        assertScriptsEqual(hex"", hex"00", false);
+        assertScriptsEqual(hex"", hex"", true);
     }
 
     // 1,2,3,4,5. putting it all together, verify a payment.
