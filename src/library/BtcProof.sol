@@ -60,6 +60,11 @@ library BtcProof {
         // 2. Raw transaction to TxID
         bytes32 rawTxId = getTxID(rawTx);
         if (rawTxId != txProof.txId) revert TxIDMismatch(rawTxId, txProof.txId);
+
+        // A node of the tree hashes 64 bytes as a transaction ID does: 64 bytes that hash to the ID may be 2 nodes
+        // from higher up the tree rather than a transaction. What is given up is a transaction whose output script
+        // is at most 4 bytes, pay-to-anchor for one: it can not be proven.
+        if (rawTx.length == 64) revert InvalidFormat();
     }
 
     /**

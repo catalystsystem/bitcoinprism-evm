@@ -23,6 +23,17 @@ contract MockBtcProof {
         return BtcProof.validateTxData(blockHash, txProof, txOutIx);
     }
 
+    function validateOrdinalTransfer(
+        bytes32 blockHash,
+        BtcTxProof calldata txProof,
+        uint256 txInId,
+        uint32 txInPrevTxIndex,
+        bytes calldata outputScript,
+        uint256 satoshisExpected
+    ) external view returns (bool) {
+        return BtcProof.validateOrdinalTransfer(blockHash, txProof, txInId, txInPrevTxIndex, outputScript, satoshisExpected);
+    }
+
     function readOutput(bytes calldata rawTx, uint256 txOutIx)
         external
         pure
@@ -542,5 +553,41 @@ contract BtcProofTest is DSTest {
         BtcProofUtils.validateTx(blockHash736000, proof, 2);
         vm.expectRevert(stdError.indexOOBError);
         BtcProofUtils.validateTxData(blockHash736000, proof, type(uint256).max);
+    }
+
+    // A block of 1 transaction: its ID is the root. The raw transaction is 1 input and 1 output.
+    function proofOfOnlyTransaction(bytes memory rawTx) internal pure returns (bytes32 blockHash, BtcTxProof memory proof) {
+        bytes32 root = sha256(bytes.concat(sha256(rawTx)));
+        bytes memory header = abi.encodePacked(hex"00000020", keccak256("previous block"), root, hex"0b40d961", hex"ab980b17", hex"3dcc4d5a");
+        blockHash = bytes32(Endian.reverse256(uint256(sha256(bytes.concat(sha256(header))))));
+        proof = BtcTxProof(header, bytes32(Endian.reverse256(uint256(root))), 0, hex"", rawTx);
+    }
+
+    // 64 bytes that hash to a node of the tree may be the 2 nodes under it: they are not read as a transaction.
+    function testValidateRefuses64ByteTransaction() public {
+        bytes memory head = abi.encodePacked(hex"02000000", hex"01", keccak256("previous transaction"), uint32(0), hex"00", hex"fdffffff", hex"01", Endian.reverse64(5000));
+
+        // An output script of 4 bytes: 64 bytes.
+        bytes memory rawTx = bytes.concat(head, hex"04", hex"51515151", hex"00000000");
+        assertEq(rawTx.length, 64);
+        (bytes32 blockHash, BtcTxProof memory proof) = proofOfOnlyTransaction(rawTx);
+        vm.expectRevert(abi.encodeWithSelector(InvalidFormat.selector));
+        BtcProofUtils.validateTx(blockHash, proof, 0);
+        vm.expectRevert(abi.encodeWithSelector(InvalidFormat.selector));
+        BtcProofUtils.validateTxData(blockHash, proof, 0);
+
+        // The transfer of an ordinal is read with parseBitcoinTx, after the same refusal.
+        uint256 previous = Endian.reverse256(uint256(keccak256("previous transaction")));
+        vm.expectRevert(abi.encodeWithSelector(InvalidFormat.selector));
+        BtcProofUtils.validateOrdinalTransfer(blockHash, proof, previous, 0, hex"51515151", 5000);
+
+        // 1 byte more is a transaction like any other.
+        rawTx = bytes.concat(head, hex"05", hex"5151515151", hex"00000000");
+        assertEq(rawTx.length, 65);
+        (blockHash, proof) = proofOfOnlyTransaction(rawTx);
+        (uint256 sats, bytes memory script) = BtcProofUtils.validateTx(blockHash, proof, 0);
+        assertEq(sats, 5000);
+        assertEq(keccak256(script), keccak256(hex"5151515151"));
+        assertTrue(BtcProofUtils.validateOrdinalTransfer(blockHash, proof, previous, 0, hex"5151515151", 5000));
     }
 }
