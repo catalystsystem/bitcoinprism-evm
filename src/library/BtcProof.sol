@@ -40,7 +40,7 @@ library BtcProof {
     function subValidate(
         bytes32 blockHash,
         BtcTxProof calldata txProof
-    ) internal pure returns (BitcoinTx memory parsedTx) {
+    ) internal view returns (BitcoinTx memory parsedTx) {
         // 5. Block header to block hash
         
         bytes calldata proofBlockHeader = txProof.blockHeader;
@@ -83,7 +83,7 @@ library BtcProof {
         bytes32 blockHash,
         BtcTxProof calldata txProof,
         uint256 txOutIx
-    ) internal pure returns (uint256 sats, bytes memory outputScript) {
+    ) internal view returns (uint256 sats, bytes memory outputScript) {
         // 1. Finally, validate raw transaction and get relevant values.
         BitcoinTx memory parsedTx = subValidate(blockHash, txProof);
         BitcoinTxOut memory txo = parsedTx.outputs[txOutIx];
@@ -102,7 +102,7 @@ library BtcProof {
         bytes32 blockHash,
         BtcTxProof calldata txProof,
         uint256 txOutIx
-    ) internal pure returns (uint256 sats, bytes memory outputScript, bytes memory returnScript) {
+    ) internal view returns (uint256 sats, bytes memory outputScript, bytes memory returnScript) {
         // 1. Finally, validate raw transaction and get relevant values.
         BitcoinTx memory parsedTx = subValidate(blockHash, txProof);
         BitcoinTxOut memory txo = parsedTx.outputs[txOutIx];
@@ -133,7 +133,7 @@ library BtcProof {
         uint32 txInPrevTxIndex,
         bytes calldata outputScript,
         uint256 satoshisExpected
-    ) internal pure returns (bool) {
+    ) internal view returns (bool) {
         // 1. Finally, validate raw transaction correctly transfers the ordinal(s).
         // Parse transaction
         BitcoinTx memory parsedTx = subValidate(blockHash, txProof);
@@ -223,26 +223,47 @@ library BtcProof {
         bytes32 txId,
         uint256 txIndex,
         bytes calldata siblings
-    ) internal pure returns (bytes32) {
+    ) internal view returns (bytes32 ret) {
         unchecked {
 
-        bytes32 ret = bytes32(Endian.reverse256(uint256(txId)));
-        uint256 len = siblings.length / 32;
+        ret = bytes32(Endian.reverse256(uint256(txId)));
+        // A sibling is 32 bytes.
+        uint256 end = siblings.length & ~uint256(31);
 
-        for (uint256 i = 0; i < len; ++i) {
+        for (uint256 i = 0; i < end; i += 32) {
             bytes32 s;
             assembly ("memory-safe") {
-                // uint256(bytes32(siblings[i * 32:(i + 1) * 32]))
-                s := calldataload(add(siblings.offset, mul(i, 32))) // i is small.
+                s := calldataload(add(siblings.offset, i))
             }
             s = bytes32(Endian.reverse256(uint256(s)));
-            (bytes32 left, bytes32 right) = txIndex & 1 == 0 ? (ret, s) : (s, ret);
-            if (isTransaction64(left, right)) revert InvalidMerkleNodePair(txIndex, ret, s);
-            ret = doubleSha(abi.encodePacked(left, right));
+
+            // The first condition of isTransaction64 turns away 255 of 256 pairs: only the rest is checked in full.
+            bool suspect;
+            bytes32 parent;
+            assembly ("memory-safe") {
+                // The pair goes to scratch space. At an odd index ret is the right node.
+                let odd := and(txIndex, 1)
+                mstore(shl(5, odd), ret)
+                mstore(shl(5, xor(odd, 1)), s)
+                suspect := eq(byte(4, mload(0x00)), 1)
+                // sha256(sha256(left | right)), through the precompile at address 2. An address without code answers
+                // a call with nothing, which must not leave half of the pair standing as its hash.
+                if iszero(and(eq(returndatasize(), 0x20), staticcall(gas(), 2, 0x00, 0x40, 0x00, 0x20))) {
+                    revert(0, 0)
+                }
+                if iszero(and(eq(returndatasize(), 0x20), staticcall(gas(), 2, 0x00, 0x20, 0x00, 0x20))) {
+                    revert(0, 0)
+                }
+                parent := mload(0x00)
+            }
+            if (suspect) {
+                (bytes32 left, bytes32 right) = txIndex & 1 == 0 ? (ret, s) : (s, ret);
+                if (isTransaction64(left, right)) revert InvalidMerkleNodePair(txIndex, ret, s);
+            }
+            ret = parent;
             txIndex = txIndex >> 1;
         }
         if (txIndex != 0) revert TxIndexNot0(txIndex);
-        return ret;
 
         }
     }

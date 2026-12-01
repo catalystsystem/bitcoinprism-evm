@@ -10,7 +10,7 @@ contract MockBtcProof {
         bytes32 blockHash,
         BtcTxProof calldata txProof,
         uint256 txOutIx
-    ) external pure returns (uint256, bytes memory) {
+    ) external view returns (uint256, bytes memory) {
         return BtcProof.validateTx(blockHash, txProof, txOutIx);
     }
 
@@ -34,7 +34,7 @@ contract MockBtcProof {
         bytes32 txId,
         uint256 txIndex,
         bytes calldata siblings
-    ) external pure returns (bytes32) {
+    ) external view returns (bytes32) {
         return BtcProof.getTxMerkleRoot(txId, txIndex, siblings);
     }
 

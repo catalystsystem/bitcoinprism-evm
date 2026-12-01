@@ -14,7 +14,7 @@ contract TxAsNodeTest is DSTest {
         bytes32 txId,
         uint256 txIndex,
         bytes calldata siblings
-    ) external pure returns (bytes32) {
+    ) external view returns (bytes32) {
         return BtcProof.getTxMerkleRoot(
             txId,
             txIndex,
@@ -200,6 +200,26 @@ contract TxAsNodeTest is DSTest {
             ),
             sha256(bytes.concat(sha256(long)))
         );
+    }
+
+    // The root of a 12-level proof equals the one computed the plain way, at every index and for partial siblings.
+    function testFuzzMerkleRootMatchesReference(bytes32 txId, uint16 index, bytes32[12] calldata nodes, uint8 extra) public {
+        uint256 txIndex = index & 0xfff;
+        bytes memory siblings = abi.encodePacked(nodes);
+
+        bytes32 expected = bytes32(Endian.reverse256(uint256(txId)));
+        for (uint256 i = 0; i < 12; ++i) {
+            bytes32 sibling = bytes32(Endian.reverse256(uint256(nodes[i])));
+            bytes memory pair = (txIndex >> i) & 1 == 0 ? abi.encodePacked(expected, sibling) : abi.encodePacked(sibling, expected);
+            expected = sha256(bytes.concat(sha256(pair)));
+        }
+        assertEq(this.getTxMerkleRoot(txId, txIndex, siblings), expected);
+        // Up to 31 bytes after the last sibling are not a sibling.
+        assertEq(this.getTxMerkleRoot(txId, txIndex, bytes.concat(siblings, new bytes(extra % 32))), expected);
+
+        // An index with a bit above the depth of the proof.
+        vm.expectRevert(abi.encodeWithSignature("TxIndexNot0(uint256)", 1));
+        this.getTxMerkleRoot(txId, txIndex | (1 << 12), siblings);
     }
 
     // 64 random bytes given the 4 count and length bytes of a transaction are one exactly when the 8 bytes of
