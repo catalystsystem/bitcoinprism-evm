@@ -3,7 +3,8 @@ pragma solidity >=0.8.0;
 
 import "forge-std/Test.sol";
 
-import { BtcProof, BtcTxProof, BitcoinTx, TxMerkleRootMismatch, ScriptMismatch, AmountMismatch, TxIDMismatch, BlockHashMismatch } from "../src/library/BtcProof.sol";
+import { Endian } from "../src/Endian.sol";
+import { BtcProof, BtcTxProof, BitcoinTx, TxMerkleRootMismatch, ScriptMismatch, AmountMismatch, TxIDMismatch, BlockHashMismatch, InvalidFormat } from "../src/library/BtcProof.sol";
 
 contract MockBtcProof {
     function validateTx(
@@ -12,6 +13,22 @@ contract MockBtcProof {
         uint256 txOutIx
     ) external view returns (uint256, bytes memory) {
         return BtcProof.validateTx(blockHash, txProof, txOutIx);
+    }
+
+    function validateTxData(
+        bytes32 blockHash,
+        BtcTxProof calldata txProof,
+        uint256 txOutIx
+    ) external view returns (uint256, bytes memory, bytes memory) {
+        return BtcProof.validateTxData(blockHash, txProof, txOutIx);
+    }
+
+    function readOutput(bytes calldata rawTx, uint256 txOutIx)
+        external
+        pure
+        returns (uint256, bytes memory, bytes memory, uint256)
+    {
+        return BtcProof.readOutput(rawTx, txOutIx);
     }
 
     function getBlockHash(bytes calldata blockHeader)
@@ -380,5 +397,150 @@ contract BtcProofTest is DSTest {
             BtcTxProof(header736000, txId736, 2, txProof736, tx736),
             0
         );
+    }
+
+    // ---- readOutput: 1 output without building the transaction ----
+
+    function compactSize(uint256 n) internal pure returns (bytes memory) {
+        if (n < 0xfd) return abi.encodePacked(uint8(n));
+        return abi.encodePacked(hex"fd", Endian.reverse16(uint16(n)));
+    }
+
+    function randomBytes(uint256 seed, bytes32 salt, uint256 length) internal pure returns (bytes memory data) {
+        while (data.length < length) data = bytes.concat(data, keccak256(abi.encode(seed, salt, data.length)));
+        assembly ("memory-safe") {
+            mstore(data, length)
+        }
+    }
+
+    // A transaction of nIn inputs and nOut outputs whose scripts are shorter than maxScript bytes: at 300, both
+    // sides of the 1-byte and the 3-byte compact size.
+    function buildTx(uint256 seed, uint256 nIn, uint256 nOut, uint256 maxScript) internal pure returns (bytes memory t) {
+        t = abi.encodePacked(hex"02000000", compactSize(nIn));
+        for (uint256 i = 0; i < nIn; ++i) {
+            uint256 length = uint256(keccak256(abi.encode(seed, "in", i))) % maxScript;
+            t = abi.encodePacked(
+                t, keccak256(abi.encode(seed, i)), uint32(i), compactSize(length), randomBytes(seed, bytes32(i), length), hex"fdffffff"
+            );
+        }
+        t = abi.encodePacked(t, compactSize(nOut));
+        for (uint256 i = 0; i < nOut; ++i) {
+            uint256 length = uint256(keccak256(abi.encode(seed, "out", i))) % maxScript;
+            t = abi.encodePacked(
+                t, uint64(uint256(keccak256(abi.encode(seed, "value", i)))), compactSize(length), randomBytes(seed, ~bytes32(i), length)
+            );
+        }
+        t = abi.encodePacked(t, uint32(seed));
+    }
+
+    function buildTx(uint256 seed, uint256 nIn, uint256 nOut) internal pure returns (bytes memory) {
+        return buildTx(seed, nIn, nOut, 300);
+    }
+
+    function assertReadsLikeParser(bytes memory rawTx) internal {
+        assertReadsLikeParser(rawTx, 1);
+    }
+
+    // readOutput returns what parseBitcoinTx parsed, for every step-th output and the last, and panics like it past
+    // the last one.
+    function assertReadsLikeParser(bytes memory rawTx, uint256 step) internal {
+        BitcoinTx memory t = BtcProofUtils.parseBitcoinTx(rawTx);
+        assertTrue(t.validFormat);
+        uint256 n = t.outputs.length;
+        for (uint256 i = 0; i < n; i = i + step < n || i == n - 1 ? i + step : n - 1) {
+            (uint256 sats, bytes memory script, bytes memory nextScript, uint256 nOutputs) =
+                BtcProofUtils.readOutput(rawTx, i);
+            assertEq(sats, t.outputs[i].valueSats);
+            assertEq(keccak256(script), keccak256(t.outputs[i].script));
+            assertEq(keccak256(nextScript), keccak256(i + 1 < n ? t.outputs[i + 1].script : bytes("")));
+            assertEq(nOutputs, n);
+        }
+        vm.expectRevert(stdError.indexOOBError);
+        BtcProofUtils.readOutput(rawTx, n);
+        vm.expectRevert(stdError.indexOOBError);
+        BtcProofUtils.readOutput(rawTx, type(uint256).max);
+    }
+
+    function testReadOutput() public {
+        (uint256 sats, bytes memory script, bytes memory nextScript, uint256 nOutputs) =
+            BtcProofUtils.readOutput(tx736, 0);
+        assertEq(sats, 25200000);
+        assertEq(keccak256(script), keccak256(hex"a914ae2f3d4b06579b62574d6178c10c882b9150374087"));
+        assertEq(nextScript.length, 23);
+        assertEq(nOutputs, 2);
+
+        assertReadsLikeParser(tx736);
+    }
+
+    function testFuzzReadOutputMatchesParser(uint256 seed) public {
+        assertReadsLikeParser(buildTx(seed, seed % 4, (seed >> 8) % 5));
+    }
+
+    // 252 and 253 inputs and outputs: the last count of 1 byte and the first of 3.
+    function testReadOutputCompactSizeBoundary() public {
+        assertReadsLikeParser(buildTx(1, 252, 252, 4), 63);
+        assertReadsLikeParser(buildTx(2, 253, 253, 4), 63);
+    }
+
+    // A count that takes more bytes than it needs is read as the parser reads it.
+    function testReadOutputNonMinimalCompactSize() public {
+        bytes memory minimal = buildTx(3, 1, 2);
+        bytes memory inputs = this.slice(minimal, 5, minimal.length);
+        bytes memory nonMinimal = bytes.concat(hex"02000000", hex"fd0100", inputs);
+        assertEq(nonMinimal.length, minimal.length + 2);
+        assertReadsLikeParser(nonMinimal);
+    }
+
+    // Cut short anywhere, or with a byte too many, a transaction is not read.
+    function testReadOutputWrongLength() public {
+        bytes memory rawTx = buildTx(4, 2, 3);
+        for (uint256 length = 0; length < rawTx.length; ++length) {
+            bytes memory cut = this.slice(rawTx, 0, length);
+            for (uint256 i = 0; i < 3; ++i) {
+                vm.expectRevert();
+                BtcProofUtils.readOutput(cut, i);
+            }
+        }
+        for (uint256 i = 0; i < 3; ++i) {
+            vm.expectRevert(abi.encodeWithSelector(InvalidFormat.selector));
+            BtcProofUtils.readOutput(bytes.concat(rawTx, hex"00"), i);
+        }
+    }
+
+    // Versions 1 to 3 are read alike, others are not.
+    function testReadOutputVersions() public {
+        bytes memory body = this.sliceFrom(tx736, 4);
+        for (uint32 version = 0; version <= 4; ++version) {
+            bytes memory rawTx = bytes.concat(bytes1(uint8(version)), hex"000000", body);
+            if (version < 1 || version > 3) vm.expectRevert(abi.encodeWithSelector(InvalidFormat.selector));
+            (uint256 sats,,,) = BtcProofUtils.readOutput(rawTx, 0);
+            if (version >= 1 && version <= 3) assertEq(sats, 25200000);
+        }
+    }
+
+    function slice(bytes calldata data, uint256 start, uint256 end) external pure returns (bytes memory) {
+        return data[start:end];
+    }
+
+    // The proof of 736000 #1 with the script of the output after the payment.
+    function testValidateTxData() public {
+        bytes32 txId736 = 0x3667d5beede7d89e41b0ec456f99c93d6cc5e5caff4c4a5f993caea477b4b9b9;
+        BtcTxProof memory proof = BtcTxProof(header736000, txId736, 1, txProof736, tx736);
+        BitcoinTx memory t = BtcProofUtils.parseBitcoinTx(tx736);
+
+        (uint256 sats, bytes memory script, bytes memory nextScript) = BtcProofUtils.validateTxData(blockHash736000, proof, 0);
+        assertEq(sats, 25200000);
+        assertEq(keccak256(script), keccak256(t.outputs[0].script));
+        assertEq(keccak256(nextScript), keccak256(t.outputs[1].script));
+
+        // The last output has none after it, and there is no third.
+        (sats,) = BtcProofUtils.validateTx(blockHash736000, proof, 1);
+        assertEq(sats, t.outputs[1].valueSats);
+        vm.expectRevert(stdError.indexOOBError);
+        BtcProofUtils.validateTxData(blockHash736000, proof, 1);
+        vm.expectRevert(stdError.indexOOBError);
+        BtcProofUtils.validateTx(blockHash736000, proof, 2);
+        vm.expectRevert(stdError.indexOOBError);
+        BtcProofUtils.validateTxData(blockHash736000, proof, type(uint256).max);
     }
 }

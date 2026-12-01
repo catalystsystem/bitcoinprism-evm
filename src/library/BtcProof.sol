@@ -25,7 +25,7 @@ library BtcProof {
     uint256 private constant MAX_MONEY = 21_000_000 * 100_000_000;
 
     /**
-     * @dev Validates that a given payment appears under a given block hash.
+     * @dev Validates that a given transaction appears under a given block hash.
      *
      * This verifies all of the following:
      * 2. Raw transaction hashes to the given transaction ID.
@@ -33,16 +33,16 @@ library BtcProof {
      * 4. Transaction root is part of the block header.
      * 5. Block header hashes to a given block hash.
      *
-     * The caller must separately verify that the block hash is in the chain.
+     * The caller must separately verify that the block hash is in the chain, and read the raw transaction.
      *
-     * Always returns true or reverts with a descriptive reason.
+     * Reverts with a descriptive reason unless all hold.
      */
     function subValidate(
         bytes32 blockHash,
         BtcTxProof calldata txProof
-    ) internal view returns (BitcoinTx memory parsedTx) {
+    ) internal view {
         // 5. Block header to block hash
-        
+
         bytes calldata proofBlockHeader = txProof.blockHeader;
         bytes32 blockHeaderBlockHash = getBlockHash(proofBlockHeader);
         if (blockHeaderBlockHash != blockHash) revert BlockHashMismatch(blockHeaderBlockHash, blockHash);
@@ -60,13 +60,6 @@ library BtcProof {
         // 2. Raw transaction to TxID
         bytes32 rawTxId = getTxID(rawTx);
         if (rawTxId != txProof.txId) revert TxIDMismatch(rawTxId, txProof.txId);
-
-        // Parse raw transaction for further validation.
-        parsedTx = parseBitcoinTx(rawTx);
-
-        // Check if format is valid
-        if (!parsedTx.validFormat) revert InvalidFormat();
-        return parsedTx;
     }
 
     /**
@@ -77,42 +70,40 @@ library BtcProof {
      *
      * The caller must separately verify that the block hash is in the chain.
      *
-     * Always returns true or reverts with a descriptive reason.
+     * Reverts with a descriptive reason unless all hold.
+     * @return sats Value of the output.
+     * @return outputScript Script of the output: a slice of txProof.rawTx.
      */
     function validateTx(
         bytes32 blockHash,
         BtcTxProof calldata txProof,
         uint256 txOutIx
-    ) internal view returns (uint256 sats, bytes memory outputScript) {
+    ) internal view returns (uint256 sats, bytes calldata outputScript) {
+        subValidate(blockHash, txProof);
         // 1. Finally, validate raw transaction and get relevant values.
-        BitcoinTx memory parsedTx = subValidate(blockHash, txProof);
-        BitcoinTxOut memory txo = parsedTx.outputs[txOutIx];
-
-        outputScript = txo.script;
-        sats = txo.valueSats;
+        (sats, outputScript,,) = readOutput(txProof.rawTx, txOutIx);
     }
 
     /**
      * @dev Fork of validateTx that also returns the output script of the next output.
      * Will revert if no output exists after the specific output (for sats / output script).
-     * @param returnScript Note that this may not actually be a return script. Please validate that the
-     * structure is correct.
+     * @return sats Value of the output.
+     * @return outputScript Script of the output: a slice of txProof.rawTx.
+     * @return returnScript Script of the next output: a slice of txProof.rawTx. Note that this may not actually be
+     * a return script. Please validate that the structure is correct.
      */
     function validateTxData(
         bytes32 blockHash,
         BtcTxProof calldata txProof,
         uint256 txOutIx
-    ) internal view returns (uint256 sats, bytes memory outputScript, bytes memory returnScript) {
+    ) internal view returns (uint256 sats, bytes calldata outputScript, bytes calldata returnScript) {
+        subValidate(blockHash, txProof);
         // 1. Finally, validate raw transaction and get relevant values.
-        BitcoinTx memory parsedTx = subValidate(blockHash, txProof);
-        BitcoinTxOut memory txo = parsedTx.outputs[txOutIx];
-
-        outputScript = txo.script;
-        sats = txo.valueSats;
+        uint256 nOutputs;
+        (sats, outputScript, returnScript, nOutputs) = readOutput(txProof.rawTx, txOutIx);
         unchecked {
-            // Load the return script from the next output of the transaction.
-            // If there is no next output, this will fail.
-            returnScript = parsedTx.outputs[txOutIx + 1].script;
+            // readOutput has checked that txOutIx is less than nOutputs. If there is no next output, this fails.
+            if (txOutIx + 1 == nOutputs) _outOfBounds();
         }
     }
 
@@ -134,9 +125,12 @@ library BtcProof {
         bytes calldata outputScript,
         uint256 satoshisExpected
     ) internal view returns (bool) {
+        subValidate(blockHash, txProof);
         // 1. Finally, validate raw transaction correctly transfers the ordinal(s).
         // Parse transaction
-        BitcoinTx memory parsedTx = subValidate(blockHash, txProof);
+        BitcoinTx memory parsedTx = parseBitcoinTx(txProof.rawTx);
+        // Check if format is valid
+        if (!parsedTx.validFormat) revert InvalidFormat();
         BitcoinTxIn memory txInput = parsedTx.inputs[0];
         // Check if correct input transaction is used.
         if (txInId != txInput.prevTxID) revert InvalidTxInHash(txInId, txInput.prevTxID);
@@ -392,6 +386,83 @@ library BtcProof {
         ret.validFormat = true;
         return ret;
 
+        }
+    }
+
+    /**
+     * @dev Reads 1 output of a HASH-SERIALIZED Bitcoin transaction, and the script of the output after it, without
+     *      building the transaction in memory as parseBitcoinTx does.
+     *
+     *      The format is checked as parseBitcoinTx checks it: the version is 1 to 3 and the inputs, the outputs
+     *      and the locktime are all there is. The inputs are skipped and every output is walked. As there, this
+     *      should only be done on verified transactions: other bytes revert, not always with InvalidFormat.
+     *
+     *      Reverts as an array access out of bounds does if there is no output at txOutIx.
+     * @param rawTx Transaction, serialized without flags and witnesses.
+     * @param txOutIx Index of the output to read.
+     * @return sats Value of the output.
+     * @return script Script of the output: a slice of rawTx.
+     * @return nextScript Script of the output at txOutIx + 1: a slice of rawTx. Empty if that is not less than
+     *         nOutputs.
+     * @return nOutputs Number of outputs of the transaction.
+     */
+    function readOutput(bytes calldata rawTx, uint256 txOutIx)
+        internal
+        pure
+        returns (uint256 sats, bytes calldata script, bytes calldata nextScript, uint256 nOutputs)
+    {
+        // The offset only grows by what is read from rawTx, at most 2^64 a time: it does not overflow, and what it
+        // runs past the end by is caught by the next read or by the final check.
+        unchecked {
+
+        uint32 version = Endian.reverse32(uint32(bytes4(rawTx[0:4])));
+        if (version < 1 || version > 3) revert InvalidFormat();
+
+        // Skip the transaction inputs
+        uint256 offset = 4;
+        uint256 nInputs;
+        uint256 nScriptBytes;
+        (nInputs, offset) = readVarInt(rawTx, offset);
+        for (uint256 i = 0; i < nInputs; ++i) {
+            // 32 bytes of previous transaction ID and 4 of its output index, then the script.
+            (nScriptBytes, offset) = readVarInt(rawTx, offset + 36);
+            // The script and 4 bytes of sequence number.
+            offset += nScriptBytes + 4;
+        }
+
+        // Walk the transaction outputs
+        script = rawTx[0:0];
+        nextScript = rawTx[0:0];
+        (nOutputs, offset) = readVarInt(rawTx, offset);
+        for (uint256 i = 0; i < nOutputs; ++i) {
+            // 8 bytes of value, then the script.
+            uint256 valueOffset = offset;
+            (nScriptBytes, offset) = readVarInt(rawTx, offset + 8);
+            if (i == txOutIx) {
+                sats = Endian.reverse64(uint64(bytes8(rawTx[valueOffset:valueOffset + 8])));
+                script = rawTx[offset:offset + nScriptBytes];
+            } else if (i != 0 && i - 1 == txOutIx) {
+                nextScript = rawTx[offset:offset + nScriptBytes];
+            }
+            offset += nScriptBytes;
+        }
+
+        // Finally the locktime, the last four bytes in the tx.
+        if (offset + 4 != rawTx.length) revert InvalidFormat();
+
+        if (txOutIx >= nOutputs) _outOfBounds();
+
+        }
+    }
+
+    /**
+     * @dev Reverts as an array access out of bounds does: Panic(0x32).
+     */
+    function _outOfBounds() private pure {
+        assembly ("memory-safe") {
+            mstore(0x00, 0x4e487b71) // Panic(uint256)
+            mstore(0x20, 0x32)
+            revert(0x1c, 0x24)
         }
     }
 
