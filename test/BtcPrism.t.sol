@@ -77,15 +77,15 @@ contract BtcPrismTest is DSTest {
     bytes headerHashTooEasy =
         bytes.concat(bVer, bParent, bTxRoot, bTime, bBits, hex"41b360c0");
 
-    function testGetTarget() public {
+    function testTargetFromBits() public {
         BtcPrism prism = createBtcPrism();
         uint256 expectedTarget;
         expectedTarget = 0x0000000000000000000B8C8B0000000000000000000000000000000000000000;
-        assertEq(prism.getTarget(hex"8b8c0b17"), expectedTarget);
+        assertEq(prism.targetFromBits(hex"8b8c0b17"), expectedTarget);
         expectedTarget = 0x00000000000404CB000000000000000000000000000000000000000000000000;
-        assertEq(prism.getTarget(hex"cb04041b"), expectedTarget);
+        assertEq(prism.targetFromBits(hex"cb04041b"), expectedTarget);
         expectedTarget = 0x000000000000000000096A200000000000000000000000000000000000000000;
-        assertEq(prism.getTarget(hex"206a0917"), expectedTarget);
+        assertEq(prism.targetFromBits(hex"206a0917"), expectedTarget);
     }
 
     function testSubmitError() public {
@@ -206,18 +206,18 @@ contract BtcPrismTest is DSTest {
         assertEq(vm.getRecordedLogs().length, 2);
     }
 
-    function testGetNextBits() public {
+    function testComputeNextDifficultyBits() public {
         BtcPrism prism = createBtcPrism();
         // real retarget @717696
-        assertEq(bytes32(prism.getNextBits(hex"ab980b17", 1640422999, 1641627659)), bytes32(bytes4(hex"8b8c0b17")));
+        assertEq(bytes32(prism.computeNextDifficultyBits(hex"ab980b17", 1640422999, 1641627659)), bytes32(bytes4(hex"8b8c0b17")));
         // real first difficulty change @32256
-        assertEq(bytes32(prism.getNextBits(hex"ffff001d", 1261130161, 1262152739)), bytes32(bytes4(hex"6ad8001d")));
+        assertEq(bytes32(prism.computeNextDifficultyBits(hex"ffff001d", 1261130161, 1262152739)), bytes32(bytes4(hex"6ad8001d")));
         // @2016: capped at powLimit, mantissa sign bit normalised
-        assertEq(bytes32(prism.getNextBits(hex"ffff001d", 1231006505, 1233061996)), bytes32(bytes4(hex"ffff001d")));
+        assertEq(bytes32(prism.computeNextDifficultyBits(hex"ffff001d", 1231006505, 1233061996)), bytes32(bytes4(hex"ffff001d")));
         // negative timespan clamps to 2 weeks / 4
-        assertEq(bytes32(prism.getNextBits(hex"ab980b17", 1000, 0)), bytes32(bytes4(hex"2ae60217")));
+        assertEq(bytes32(prism.computeNextDifficultyBits(hex"ab980b17", 1000, 0)), bytes32(bytes4(hex"2ae60217")));
         // timespan clamps to 2 weeks * 4
-        assertEq(bytes32(prism.getNextBits(hex"ab980b17", 0, 100000000)), bytes32(bytes4(hex"ac622e17")));
+        assertEq(bytes32(prism.computeNextDifficultyBits(hex"ab980b17", 0, 100000000)), bytes32(bytes4(hex"ac622e17")));
     }
 
     // Compact nBits as Bitcoin Core writes them (0x1d00ffff) to header byte order (hex"ffff001d").
@@ -227,14 +227,14 @@ contract BtcPrismTest is DSTest {
         );
     }
 
-    function assertNextBits(BtcPrism prism, uint32 lastBits, uint256 startTime, uint256 endTime, uint32 nextBits)
+    function assertNextBits(BtcPrism prism, uint32 currentDifficultyBits, uint256 startTime, uint256 endTime, uint32 nextBits)
         internal
     {
-        assertEq(bytes32(prism.getNextBits(le(lastBits), startTime, endTime)), bytes32(le(nextBits)));
+        assertEq(bytes32(prism.computeNextDifficultyBits(le(currentDifficultyBits), startTime, endTime)), bytes32(le(nextBits)));
     }
 
     // Bitcoin Core src/test/pow_tests.cpp: CalculateNextWorkRequired(nBits, nFirstBlockTime, nTime).
-    function testGetNextBitsCoreVectors() public {
+    function testComputeNextDifficultyBitsCoreVectors() public {
         BtcPrism prism = createBtcPrism();
         // get_next_work: no constraint applies (retarget @32256)
         assertNextBits(prism, 0x1d00ffff, 1261130161, 1262152739, 0x1d00d86a);
@@ -254,40 +254,40 @@ contract BtcPrismTest is DSTest {
 
     // Every bignum_SetCompact vector of Bitcoin Core src/test/arith_uint256_tests.cpp, through
     // DeriveTarget (src/pow.cpp): a negative, zero, overflowing or above-powLimit target is invalid,
-    // which getTarget reports as 0.
-    function testGetTargetCoreVectors() public {
+    // which targetFromBits reports as 0.
+    function testTargetFromBitsCoreVectors() public {
         BtcPrism prism = createBtcPrism();
         // zero
-        assertEq(prism.getTarget(le(0x00000000)), 0);
-        assertEq(prism.getTarget(le(0x00123456)), 0);
-        assertEq(prism.getTarget(le(0x01003456)), 0);
-        assertEq(prism.getTarget(le(0x02000056)), 0);
-        assertEq(prism.getTarget(le(0x03000000)), 0);
-        assertEq(prism.getTarget(le(0x04000000)), 0);
-        assertEq(prism.getTarget(le(0x00923456)), 0);
-        assertEq(prism.getTarget(le(0x01803456)), 0);
-        assertEq(prism.getTarget(le(0x02800056)), 0);
-        assertEq(prism.getTarget(le(0x03800000)), 0);
-        assertEq(prism.getTarget(le(0x04800000)), 0);
+        assertEq(prism.targetFromBits(le(0x00000000)), 0);
+        assertEq(prism.targetFromBits(le(0x00123456)), 0);
+        assertEq(prism.targetFromBits(le(0x01003456)), 0);
+        assertEq(prism.targetFromBits(le(0x02000056)), 0);
+        assertEq(prism.targetFromBits(le(0x03000000)), 0);
+        assertEq(prism.targetFromBits(le(0x04000000)), 0);
+        assertEq(prism.targetFromBits(le(0x00923456)), 0);
+        assertEq(prism.targetFromBits(le(0x01803456)), 0);
+        assertEq(prism.targetFromBits(le(0x02800056)), 0);
+        assertEq(prism.targetFromBits(le(0x03800000)), 0);
+        assertEq(prism.targetFromBits(le(0x04800000)), 0);
         // valid, including exponents below 3
-        assertEq(prism.getTarget(le(0x01123456)), 0x12);
-        assertEq(prism.getTarget(le(0x02123456)), 0x1234);
-        assertEq(prism.getTarget(le(0x03123456)), 0x123456);
-        assertEq(prism.getTarget(le(0x04123456)), 0x12345600);
-        assertEq(prism.getTarget(le(0x05009234)), 0x92340000);
+        assertEq(prism.targetFromBits(le(0x01123456)), 0x12);
+        assertEq(prism.targetFromBits(le(0x02123456)), 0x1234);
+        assertEq(prism.targetFromBits(le(0x03123456)), 0x123456);
+        assertEq(prism.targetFromBits(le(0x04123456)), 0x12345600);
+        assertEq(prism.targetFromBits(le(0x05009234)), 0x92340000);
         // negative
-        assertEq(prism.getTarget(le(0x01fedcba)), 0);
-        assertEq(prism.getTarget(le(0x04923456)), 0);
+        assertEq(prism.targetFromBits(le(0x01fedcba)), 0);
+        assertEq(prism.targetFromBits(le(0x04923456)), 0);
         // above powLimit (a valid SetCompact value Core still rejects as a target), and overflowing
-        assertEq(prism.getTarget(le(0x20123456)), 0);
-        assertEq(prism.getTarget(le(0xff123456)), 0);
+        assertEq(prism.targetFromBits(le(0x20123456)), 0);
+        assertEq(prism.targetFromBits(le(0xff123456)), 0);
         // the largest representable target at most powLimit, and the next one up (2^224)
-        assertEq(prism.getTarget(le(0x1d00ffff)), 0x00000000ffff0000000000000000000000000000000000000000000000000000);
-        assertEq(prism.getTarget(le(0x1d010000)), 0);
+        assertEq(prism.targetFromBits(le(0x1d00ffff)), 0x00000000ffff0000000000000000000000000000000000000000000000000000);
+        assertEq(prism.targetFromBits(le(0x1d010000)), 0);
     }
 
     // Core's retarget decodes the previous nBits without a range check and caps the result at powLimit.
-    function testGetNextBitsUnvalidatedPreviousBits() public {
+    function testComputeNextDifficultyBitsUnvalidatedPreviousBits() public {
         BtcPrism prism = createBtcPrism();
         assertNextBits(prism, 0x1d010000, 0, 1209600, 0x1d00ffff);
     }
