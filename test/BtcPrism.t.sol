@@ -7,7 +7,7 @@ import "../src/interfaces/IBtcPrism.sol";
 import "../src/BtcPrism.sol";
 
 // Lets a test overwrite stored block hashes, standing in for a ring buffer that
-// 2000 submitted blocks have wrapped around.
+// 4032 submitted blocks have wrapped around.
 contract BtcPrismHarness is BtcPrism {
     constructor(
         uint120 _blockHeight,
@@ -19,7 +19,7 @@ contract BtcPrismHarness is BtcPrism {
     ) BtcPrism(_blockHeight, _blockHash, _blockTime, _bits, _periodStartTime, _isTestnet) {}
 
     function setBlockHash(uint256 blockHeight, bytes32 blockHash) external {
-        blockHashes[blockHeight % 2000] = blockHash;
+        blockHashes[blockHeight % 4032] = blockHash;
     }
 }
 
@@ -520,13 +520,13 @@ contract BtcPrismTest is DSTest {
 
     function testSubmitAboveTip() public {
         // The tip is the sixth block of a period, and the ring buffer slot of
-        // tip + 2000 is the tip's own. (Block 717694 stands in for that tip.)
+        // tip + 4032 is the tip's own. (Block 717694 stands in for that tip.)
         uint120 tip = 717696 + 5;
         BtcPrism prism = new BtcPrism(tip, hash717694, time717694, bits355, time715680, false);
 
-        // its real successor is not accepted 2000 blocks higher...
+        // its real successor is not accepted 4032 blocks higher...
         vm.expectRevert(abi.encodeWithSelector(SegmentAboveTip.selector));
-        prism.submit(tip + 2001, headerGood);
+        prism.submit(tip + 4033, headerGood);
         vm.expectRevert(abi.encodeWithSelector(SegmentAboveTip.selector));
         prism.submit(tip + 2, headerGood);
         assertEq(prism.getLatestBlockHeight(), tip);
@@ -538,7 +538,7 @@ contract BtcPrismTest is DSTest {
     }
 
     function testSubmitAboveTipOnStaleSlot() public {
-        // After 2000 blocks the slot of tip + 1 still holds block tip - 1999.
+        // After 4032 blocks the slot of tip + 1 still holds block tip - 4031.
         // (Block 717694 stands in for that old block.) Its real successor must
         // not be accepted again at tip + 2.
         uint120 tip = 717680; // offset 2000 of period 355
@@ -550,12 +550,35 @@ contract BtcPrismTest is DSTest {
         assertEq(prism.getLatestBlockHeight(), tip);
     }
 
+    function testRingKeepsHashWindowAfterDeepestRollback() public {
+        // Testnet mode weighs a period at its first block's nBits, so block 717696 alone
+        // outweighs a full period at difficulty 1. The tip falls from the last block of
+        // period 356 to its first, the furthest a tip can fall.
+        uint120 tip = 717696 + 2015;
+        BtcPrismHarness prism = new BtcPrismHarness(tip, keccak256("tip"), time717694, hex"ffff001d", time715680, true);
+        prism.setBlockHash(717695, hash717695);
+        prism.setBlockHash(717696 - 2016, keccak256("oldest"));
+
+        vm.expectEmit(true, true, true, true);
+        emit Reorg(2016, keccak256("tip"), hash717696);
+        prism.submit(717696, b717696);
+        assertEq(prism.getLatestBlockHeight(), 717696);
+        assertEq(prism.blockHashes(tip % 4032), bytes32(0));
+
+        // getBlockHash now serves down to 717696 - 2016, which is 4031 below the old tip.
+        // 4032 slots is the smallest ring in which erasing the old tip leaves that hash alone.
+        assertEq(prism.getBlockHash(717696 - 2016), keccak256("oldest"));
+        prism.blockHashes(4031);
+        vm.expectRevert();
+        prism.blockHashes(4032);
+    }
+
     function testSubmitStartHeightScan() public {
         // one call per 400 start heights, to keep the memory of each call small
         uint256 accepted = 0;
-        for (uint256 d = 0; d < 5200; d += 400) {
-            accepted += this.scanFromRealAnchor(717694 - 1100 + d, 400);
-            accepted += this.scanFromEarlyTip(717696 + 5 - 1100 + d, 400);
+        for (uint256 d = 0; d < 6400; d += 400) {
+            accepted += this.scanFromRealAnchor(717694 - 2100 + d, 400);
+            accepted += this.scanFromEarlyTip(717696 + 5 - 2100 + d, 400);
         }
         // one header and three headers on the real anchor, one header on the early tip
         assertEq(accepted, 3);
@@ -580,7 +603,7 @@ contract BtcPrismTest is DSTest {
         }
     }
 
-    /// Tip early in a period, where tip + 2001 is in the same period.
+    /// Tip early in a period. The scan passes tip + 4033, whose parent slot is the tip's.
     function scanFromEarlyTip(uint256 from, uint256 count) external returns (uint256 accepted) {
         uint120 tip = 717696 + 5;
         BtcPrism prism = new BtcPrism(tip, hash717694, time717694, bits355, time715680, false);
@@ -716,17 +739,17 @@ contract BtcPrismTest is DSTest {
     }
 
     function testSubmitAtOrBelowFirstRetarget() public {
-        // The lowest tip there can be. Heights up to 2016 are either more than 1000 blocks
-        // below it, or their parent is not stored.
+        // The lowest tip there can be. Heights up to 2016 are either more than 2016 blocks
+        // deep, or their parent is not stored.
         BtcPrism prism = new BtcPrism(2017, hash717694, time717694, bits355, time715680, false);
         vm.expectRevert(abi.encodeWithSelector(TooDeepReorg.selector));
         prism.submit(0, headerGood);
         vm.expectRevert(abi.encodeWithSelector(TooDeepReorg.selector));
-        prism.submit(1017, headerGood);
+        prism.submit(1, headerGood);
         vm.expectRevert(abi.encodeWithSelector(BadParent.selector));
-        prism.submit(1018, headerGood);
+        prism.submit(2, headerGood);
         vm.expectRevert(abi.encodeWithSelector(NoParent.selector));
-        prism.submit(1018, headerNoParent);
+        prism.submit(2, headerNoParent);
         // 2016 is the first block of period 1: it never gets as far as reading period 0.
         vm.expectRevert(abi.encodeWithSelector(BadParent.selector));
         prism.submit(2016, headerGood);
@@ -746,7 +769,7 @@ contract BtcPrismTest is DSTest {
         assertPeriod(prism, 356, bits356, time717696, 0);
 
         // The tip is the first block of period 357. A segment that crosses into period 356
-        // starts at least a period, so more than 1000 blocks, below it.
+        // replaces at least the 2017 blocks from 717696 up, one more than MAX_ALLOWED_REORG.
         prism = new BtcPrism(719712, hash717694, time717694, bits356, 0, false);
         vm.expectRevert(abi.encodeWithSelector(TooDeepReorg.selector));
         prism.submit(717696, b717696);
@@ -869,7 +892,7 @@ contract BtcPrismTest is DSTest {
         assertEq(prism.getBlockHash(4031), HASH_Y_4031);
         assertEq(prism.getBlockHash(4032), HASH_Y_4032);
         assertEq(prism.getBlockHash(4033), HASH_Y_4033);
-        assertEq(prism.blockHashes(4034 % 2000), bytes32(0));
+        assertEq(prism.blockHashes(4034 % 4032), bytes32(0));
         assertPeriod(prism, 1, BITS_DIFFICULTY_1, FORK_START, FORK_START + 1 weeks);
         assertPeriod(prism, 2, BITS_DIFFICULTY_2, FORK_START + 1 weeks + 600, 0);
 
@@ -916,8 +939,8 @@ contract BtcPrismTest is DSTest {
         assertEq(prism.getLatestBlockHeight(), 4034);
         assertEq(prism.getBlockHash(4031), HASH_Y_4031);
         assertEq(prism.getBlockHash(4034), HASH_Y_4034);
-        assertEq(prism.blockHashes(4035 % 2000), bytes32(0));
-        assertEq(prism.blockHashes(4036 % 2000), bytes32(0));
+        assertEq(prism.blockHashes(4035 % 4032), bytes32(0));
+        assertEq(prism.blockHashes(4036 % 4032), bytes32(0));
     }
 
     function testForkChoiceInsidePeriod() public {

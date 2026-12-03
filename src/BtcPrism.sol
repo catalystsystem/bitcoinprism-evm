@@ -55,9 +55,10 @@ contract BtcPrism is IBtcPrism {
      * 2010, and anything over 5 blocks would be considered catastrophic today.)
      * Storing only the last n blocks saves ~17,000 gas per block.
      */
-    // 1000 blocks is: 10000 minutes = 166 hours = 6.9 days.
-    uint256 constant MAX_ALLOWED_REORG = 1000;
-    uint256 constant NUM_BLOCKS = 2000;
+    // 2016 blocks is one retargeting period: 20160 minutes = 14 days. submit cannot weigh a
+    // deeper reorg: a tip two periods above the segment's parent would count as no work.
+    uint256 constant MAX_ALLOWED_REORG = 2016;
+    uint256 constant NUM_BLOCKS = 4032;
     bytes32[NUM_BLOCKS] public blockHashes;
 
     struct Period {
