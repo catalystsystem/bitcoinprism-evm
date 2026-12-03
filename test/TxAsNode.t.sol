@@ -104,6 +104,21 @@ contract TxAsNodeTest is DSTest {
         );
     }
 
+    // A 64-byte transaction of every version the parser accepts is refused as a pair of nodes.
+    function testRevertVerifyTransactionAsSiblingsEveryVersion() public {
+        for (uint8 version = 1; version <= 3; ++version) {
+            bytes memory small = smallTransaction;
+            small[0] = bytes1(version);
+            (bytes32 a, bytes32 b) = this.splitTransaction(small);
+            assertTrue(BtcProof.checkIfBitcoinTransaction(small));
+
+            vm.expectRevert(abi.encodeWithSignature("InvalidMerkleNodePair(uint256,bytes32,bytes32)", 0, a, b));
+            this.getTxMerkleRoot(
+                bytes32(Endian.reverse256(uint256(a))), 0, bytes.concat(bytes32(Endian.reverse256(uint256(b))))
+            );
+        }
+    }
+
     /** @notice Realistically, we shouldn't be able to fuzz for a valid transaction. */
     /// forge-config: default.fuzz.runs = 10000
     // function testFuzzForValidDecodedNodePair(bytes32 a, bytes32 b) public {

@@ -293,6 +293,26 @@ contract BtcProofTest is DSTest {
         assertEq(t.locktime, 0);
     }
 
+    // Versions 1 to 3 parse alike: the version is only the first 4 bytes. Others are rejected.
+    function testParseTxVersions() public {
+        bytes memory body = this.sliceFrom(tx736, 4);
+        for (uint32 version = 0; version <= 4; ++version) {
+            BitcoinTx memory t = BtcProofUtils.parseBitcoinTx(bytes.concat(bytes1(uint8(version)), hex"000000", body));
+            assertTrue(t.validFormat == (version >= 1 && version <= 3));
+            assertEq(t.version, version);
+            if (!t.validFormat) continue;
+            assertEq(t.outputs.length, 2);
+            assertEq(t.outputs[0].valueSats, 25200000);
+            assertEq(keccak256(t.outputs[0].script), keccak256(hex"a914ae2f3d4b06579b62574d6178c10c882b9150374087"));
+        }
+        // The version is all 4 bytes, little-endian.
+        assertTrue(!BtcProofUtils.parseBitcoinTx(bytes.concat(hex"03000001", body)).validFormat);
+    }
+
+    function sliceFrom(bytes calldata data, uint256 start) external pure returns (bytes memory) {
+        return data[start:];
+    }
+
     // 1,2,3,4,5. putting it all together, verify a payment.
     function testValidatePayment() public {
         bytes32 txId736 = 0x3667d5beede7d89e41b0ec456f99c93d6cc5e5caff4c4a5f993caea477b4b9b9;

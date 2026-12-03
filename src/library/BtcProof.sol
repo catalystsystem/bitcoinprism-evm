@@ -293,7 +293,8 @@ library BtcProof {
         unchecked {
 
         ret.version = Endian.reverse32(uint32(bytes4(rawTx[0:4])));
-        if (ret.version < 1 || ret.version > 2) {
+        // Versions 1 to 3 are the ones Bitcoin Core relays. 3 is TRUC (BIP 431), serialized like 1 and 2.
+        if (ret.version < 1 || ret.version > 3) {
             return ret; // invalid version
         }
 
@@ -365,7 +366,8 @@ library BtcProof {
         if (size < 56) return false;
         
         uint256 version = uint8(bytes1(rawTx[0]));
-        if (version < 1 || version > 2) {
+        // Has to cover every version parseBitcoinTx accepts.
+        if (version < 1 || version > 3) {
             return false; // invalid version
         }
         // Then check that the next 3 bytes are 0.
