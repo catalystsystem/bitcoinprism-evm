@@ -5,7 +5,11 @@ libs = ['lib']
 via_ir = true
 optimizer = true
 optimizer_runs = 100000
-fs_permissions = [{ access = "read-write", path = "./script/config" }]
+fs_permissions = [
+    { access = "read-write", path = "./script/config" },
+    { access = "read", path = "./test/headers" },
+    { access = "read", path = "./test/vectors" },
+]
 evm_version = "paris"
 
 # See more config options https://github.com/foundry-rs/foundry/tree/master/config

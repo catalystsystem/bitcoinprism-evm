@@ -6,12 +6,13 @@ error NoBlocksSubmitted();
 error BadParent();
 error NoParent();
 error HashAboveTarget();
-error DifficultyRetargetLT25(); // <25% difficulty retarget
+error BlockTimeTooNew(); // header timestamped more than two hours ahead of this chain's clock
 error WrongDifficultyBits();
-error OldDifficultyPeriod();
+error ZeroPeriodTime(); // mainnet anchor whose period start, or own time at a period end, is zero
 error InsufficientTotalDifficulty();
 error InsufficientChainLength();
 error TooDeepReorg();
+error SegmentAboveTip(); // segment starts above the block after the tip
 
 /** @notice Tracks Bitcoin. Provides block hashes. */
 interface IBtcPrism {
@@ -21,9 +22,9 @@ interface IBtcPrism {
     /** @notice Returns the height of the latest block (tip of the chain). */
     function getLatestBlockHeight() external view returns (uint256);
 
-    /** @notice Returns the timestamp of the lastest block, as Unix seconds. */
+    /** @notice Returns the timestamp of the latest block, as Unix seconds. */
     function getLatestBlockTime() external view returns (uint256);
 
-    /** @notice Submits a new Bitcoin chain segment (80-byte headers) s*/
+    /** @notice Submits a new Bitcoin chain segment (80-byte headers) */
     function submit(uint256 blockHeight, bytes calldata blockHeaders) external;
 }
