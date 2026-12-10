@@ -196,6 +196,8 @@ library BtcScript {
     /**
      * @notice Creates the expected OP_RETURN script to embed data onto the Bitcoin blockchain.
      * @dev Maximum script length is type(uint32).max. Empty script returns [OP_RETURN, OP_0].
+     * The data is pushed with the shortest push that carries a length: no single-opcode form such as OP_1 is used
+     * for data of 1 byte. The length after OP_PUSHDATA2 and OP_PUSHDATA4 is little-endian, as Bitcoin reads it.
      */
     function embedOpReturn(bytes calldata returnScript) internal pure returns(bytes memory) {
         uint256 scriptLength = returnScript.length;
