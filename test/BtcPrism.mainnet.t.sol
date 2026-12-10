@@ -5,7 +5,7 @@ import { Test } from "forge-std/Test.sol";
 
 import { BtcPrism } from "../src/BtcPrism.sol";
 import { Endian } from "../src/Endian.sol";
-import { InsufficientChainLength, InsufficientTotalDifficulty } from "../src/interfaces/IBtcPrism.sol";
+import { InsufficientChainLength, InsufficientTotalDifficulty, TooDeepReorg } from "../src/interfaces/IBtcPrism.sol";
 
 /**
  * @notice Bitcoin mainnet golden vectors for the light client.
@@ -22,10 +22,16 @@ contract BtcPrismMainnetTest is Test {
 
     bytes32 constant HASH_957600 = 0x00000000000000000000c1294b131fbf6d489c74e52c13e905f003ad9ccb9ba2;
 
+    /// @dev A clock later than every fixture header: submit rejects a header timestamped more than two hours ahead.
+    function setUp() external {
+        vm.warp(1800000000);
+    }
+
     /**
      * @dev The first and last header of every period up to the retarget at 977760. Proof of work shows each header's
-     * nBits are mainnet's, and getNextBits must reproduce every one of the 485 retargets. This includes the only
-     * clamped one (68544), every compact exponent change, and the powLimit cap of the early periods.
+     * nBits are mainnet's, each period's first header links to the last of the period before, and
+     * computeNextDifficultyBits must reproduce every one of the 485 retargets. This includes the only clamped one
+     * (68544), every compact exponent change, and the powLimit cap of the early periods.
      */
     function test_every_mainnet_retarget() external {
         bytes memory headers = vm.readFileBinary("test/headers/mainnet-retargets.bin");
@@ -41,7 +47,8 @@ contract BtcPrismMainnetTest is Test {
             if (i % 2 == 0 && i > 0) {
                 bytes memory first = _header(headers, i - 2);
                 bytes memory last = _header(headers, i - 1);
-                assertEq(prism.getNextBits(_bits(first), _time(first), _time(last)), _bits(header), "retarget");
+                assertEq(_parent(header), _hash(last), "parent");
+                assertEq(prism.computeNextDifficultyBits(_bits(first), _time(first), _time(last)), _bits(header), "retarget");
             }
         }
     }
@@ -52,6 +59,50 @@ contract BtcPrismMainnetTest is Test {
         BtcPrism prism = _deploy(headers, 957600, HASH_957600);
         _advance(prism, headers, 957600, 977760);
         assertEq(prism.getBlockHash(977760), 0x0000000000000000000141189eb49e8b217f8e8dc9871358c4661d9f13f345cc);
+    }
+
+    /// @dev The deepest replay submit accepts starts 2015 blocks below the tip, and getBlockHash serves 2016 below it.
+    function test_reorg_depth_and_block_hash_window() external {
+        bytes memory headers = vm.readFileBinary("test/headers/mainnet-957600-977760.bin");
+        BtcPrism prism = _deploy(headers, 957600, HASH_957600);
+        uint256 tip = 957600 + 2100;
+        _advance(prism, headers, 957600, tip);
+
+        vm.expectRevert(TooDeepReorg.selector);
+        prism.submit(tip - 2016, _slice(headers, tip - 2016 - 957600, 2018));
+        prism.submit(tip - 2015, _slice(headers, tip - 2015 - 957600, 2017));
+        tip += 1;
+        assertEq(prism.getLatestBlockHeight(), tip);
+
+        assertEq(prism.getBlockHash(tip - 2016), _hash(_header(headers, tip - 2016 - 957600)));
+        // The ring buffer still holds the block below, but it is no longer served.
+        assertEq(prism.blockHashes((tip - 2017) % 4032), _hash(_header(headers, tip - 2017 - 957600)));
+        assertEq(prism.getBlockHash(tip - 2017), bytes32(0));
+        vm.expectRevert("Block not yet submitted");
+        prism.getBlockHash(tip + 1);
+    }
+
+    /**
+     * @dev MAX_ALLOWED_REORG is one period, and no more. Fork choice weighs the stored chain only inside the period
+     * the segment ends in, so a tip in the period after that one would count as no work. A real stale block at the
+     * first height of period 477 is outweighed while the tip is in period 477, and too deep once it is in 478.
+     */
+    function test_reorg_depth_stops_where_the_tip_is_two_periods_above_the_parent() external {
+        bytes memory headers = vm.readFileBinary("test/headers/mainnet-957600-977760.bin");
+        bytes memory stale =
+            hex"1000d6278ace279314a28a2fbb9ed7260491672a4417c99d7f80000000000000000000009b527fba6703332cdb7ba0e442dc6c77cc197ecf5378a49812651f3d900140d49c8d776a3d350217d28d6bbf";
+        BtcPrism prism = _deploy(headers, 957600, HASH_957600);
+
+        // The last block of period 477: the stale block is 2016 deep.
+        _advance(prism, headers, 957600, 963647);
+        vm.expectRevert(InsufficientTotalDifficulty.selector);
+        prism.submit(961632, stale);
+
+        // The first block of period 478.
+        _advance(prism, headers, 957600, 963648);
+        vm.expectRevert(TooDeepReorg.selector);
+        prism.submit(961632, stale);
+        assertEq(prism.getBlockHash(961632), _hash(_header(headers, 961632 - 957600)));
     }
 
     // --- Reorgs onto the main chain from real stale blocks next to a retarget --- //
@@ -160,7 +211,7 @@ contract BtcPrismMainnetTest is Test {
         (bytes4 bits, uint32 start, uint32 end) = prism.periods(nextRetarget / PERIOD - 1);
         if (end == 0) end = _time(_header(headers, nextRetarget - 1 - anchorHeight));
         bytes memory nextFirst = _header(headers, nextRetarget - anchorHeight);
-        assertNotEq(prism.getNextBits(bits, start, end), _bits(nextFirst), "stale nBits differ");
+        assertNotEq(prism.computeNextDifficultyBits(bits, start, end), _bits(nextFirst), "stale nBits differ");
     }
 
     function _deploy(
@@ -223,6 +274,16 @@ contract BtcPrismMainnetTest is Test {
         bytes memory header
     ) internal pure returns (bytes32) {
         return bytes32(Endian.reverse256(uint256(sha256(bytes.concat(sha256(header))))));
+    }
+
+    /// @dev The parent's block hash.
+    function _parent(
+        bytes memory header
+    ) internal pure returns (bytes32 parent) {
+        assembly ("memory-safe") {
+            parent := mload(add(header, 36)) // 32 + 4
+        }
+        parent = bytes32(Endian.reverse256(uint256(parent)));
     }
 
     function _time(
