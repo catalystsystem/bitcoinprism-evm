@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity >=0.8.0;
 
+import { Endian } from "../Endian.sol";
 import "./BitcoinOpcodes.sol";
 
 enum AddressType {
@@ -207,10 +208,10 @@ library BtcScript {
         // If script length is more than than 75, we need to use the longer push codes.
         // The first one 0x4c allows us to specify with 1 byte how many bytes to push:
         if (scriptLength <= type(uint8).max) return bytes.concat(OP_RETURN, OP_PUSHDATA1, bytes1(uint8(scriptLength)), returnScript);
-        // The next 0x4d allows us to specify with 2 bytes
-        if (scriptLength <= type(uint16).max) return bytes.concat(OP_RETURN, OP_PUSHDATA2, bytes2(uint16(scriptLength)), returnScript);
-        // The next 0x4e allows us to specify with 4 bytes
-        if (scriptLength <= type(uint32).max) return bytes.concat(OP_RETURN, OP_PUSHDATA4, bytes4(uint32(scriptLength)), returnScript);
+        // The next 0x4d allows us to specify with 2 bytes, lowest byte first.
+        if (scriptLength <= type(uint16).max) return bytes.concat(OP_RETURN, OP_PUSHDATA2, bytes2(Endian.reverse16(uint16(scriptLength))), returnScript);
+        // The next 0x4e allows us to specify with 4 bytes, lowest byte first.
+        if (scriptLength <= type(uint32).max) return bytes.concat(OP_RETURN, OP_PUSHDATA4, bytes4(Endian.reverse32(uint32(scriptLength))), returnScript);
 
         // We can't add all script data.
         revert ScriptTooLong(scriptLength);
